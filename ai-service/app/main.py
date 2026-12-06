@@ -1,13 +1,18 @@
-from app.services.evaluation_service import evaluate_interview_answer
-from app.services.gemini_service import generate_questions_with_gemini
-from fastapi import FastAPI, UploadFile, File, HTTPException
+
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from pydantic import BaseModel, Field
 
 from app.services.resume_service import extract_text_from_pdf
 from app.services.skill_service import identify_skills, match_job_role
 from app.services.recommendation_service import generate_recommendations
 from app.services.interview_service import generate_interview_questions
+from app.services.gemini_service import generate_questions_with_gemini
+from app.services.evaluation_service import evaluate_interview_answer
 
+
+# ---------------------------------
+# FASTAPI APPLICATION
+# ---------------------------------
 
 app = FastAPI(
     title="DISHA AI Service",
@@ -16,9 +21,9 @@ app = FastAPI(
 )
 
 
-# -------------------------------
+# ---------------------------------
 # REQUEST MODELS
-# -------------------------------
+# ---------------------------------
 
 class ResumeAnalysisRequest(BaseModel):
     resume_text: str
@@ -31,15 +36,16 @@ class InterviewRequest(BaseModel):
     difficulty: str = "Beginner"
     count: int = Field(default=5, ge=1, le=10)
 
+
 class AnswerEvaluationRequest(BaseModel):
     question: str
     answer: str
     role: str
 
 
-# -------------------------------
-# HOME ENDPOINT
-# -------------------------------
+# ---------------------------------
+# HOME
+# ---------------------------------
 
 @app.get("/")
 def home():
@@ -49,9 +55,9 @@ def home():
     }
 
 
-# -------------------------------
+# ---------------------------------
 # HEALTH CHECK
-# -------------------------------
+# ---------------------------------
 
 @app.get("/health")
 def health_check():
@@ -61,9 +67,9 @@ def health_check():
     }
 
 
-# -------------------------------
+# ---------------------------------
 # RESUME PDF EXTRACTION
-# -------------------------------
+# ---------------------------------
 
 @app.post("/api/ai/resume/extract")
 async def extract_resume(file: UploadFile = File(...)):
@@ -107,9 +113,9 @@ async def extract_resume(file: UploadFile = File(...)):
         await file.close()
 
 
-# -------------------------------
+# ---------------------------------
 # RESUME SKILL ANALYSIS
-# -------------------------------
+# ---------------------------------
 
 @app.post("/api/ai/resume/analyze")
 def analyze_resume(request: ResumeAnalysisRequest):
@@ -121,18 +127,13 @@ def analyze_resume(request: ResumeAnalysisRequest):
         )
 
     try:
-        # Step 1: Identify skills
-        found_skills = identify_skills(
-            request.resume_text
-        )
+        found_skills = identify_skills(request.resume_text)
 
-        # Step 2: Match skills with selected role
         analysis = match_job_role(
             found_skills,
             request.role
         )
 
-        # Step 3: Generate recommendations
         recommendations = generate_recommendations(
             analysis["missing_skills"]
         )
@@ -151,14 +152,88 @@ def analyze_resume(request: ResumeAnalysisRequest):
         )
 
 
-# -------------------------------
+# ---------------------------------
+# COMPLETE RESUME ANALYSIS
+# UPLOAD PDF + AUTOMATIC ANALYSIS
+# ---------------------------------
+
+@app.post("/api/ai/resume/analyze-upload")
+async def analyze_uploaded_resume(
+    role: str = Form(...),
+    file: UploadFile = File(...)
+):
+
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF files are allowed."
+        )
+
+    try:
+        # Step 1: Read uploaded PDF
+        file_bytes = await file.read()
+
+        if not file_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail="Uploaded file is empty."
+            )
+
+        # Step 2: Extract text from PDF
+        extracted_text = extract_text_from_pdf(file_bytes)
+
+        # Step 3: Identify skills from resume
+        found_skills = identify_skills(extracted_text)
+
+        # Step 4: Match skills with selected job role
+        analysis = match_job_role(
+            found_skills,
+            role
+        )
+
+        # Step 5: Generate personalized recommendations
+        recommendations = generate_recommendations(
+            analysis["missing_skills"]
+        )
+
+        # Step 6: Return complete analysis
+        return {
+            "status": "success",
+            "filename": file.filename,
+            "selected_role": role,
+            "extracted_text": extracted_text,
+            "identified_skills": found_skills,
+            "role_analysis": analysis,
+            "recommendations": recommendations
+        }
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+    except Exception as error:
+        print(f"Resume analysis failed: {error}")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to analyze the uploaded resume."
+        )
+
+    finally:
+        await file.close()
+
+
+# ---------------------------------
 # INTERVIEW QUESTION GENERATION
-# -------------------------------
+# ---------------------------------
 
 @app.post("/api/ai/interview/generate")
 def generate_questions(request: InterviewRequest):
 
     try:
+        # First try Gemini AI
         try:
             questions = generate_questions_with_gemini(
                 role=request.role,
@@ -199,6 +274,11 @@ def generate_questions(request: InterviewRequest):
             status_code=400,
             detail=str(error)
         )
+
+
+# ---------------------------------
+# INTERVIEW ANSWER EVALUATION
+# ---------------------------------
 
 @app.post("/api/ai/interview/evaluate")
 def evaluate_answer(request: AnswerEvaluationRequest):
